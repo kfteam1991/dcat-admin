@@ -3,14 +3,17 @@
 namespace Dcat\Admin\Form\Field;
 
 use Dcat\Admin\Exception\UploadException;
+use Dcat\Admin\Support\Helper;
+use Dcat\Admin\Support\ImageCompressor;
 use Dcat\Admin\Traits\HasUploadedFile;
+use Illuminate\Http\File as HttpFile;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Response;
-use Dcat\Admin\Support\Helper;
 
 trait UploadField
 {
@@ -78,6 +81,13 @@ trait UploadField
     protected $saveFullUrl = false;
 
     /**
+     * 当前字段的图片压缩覆写配置.
+     *
+     * @var array
+     */
+    protected $compressOptions = [];
+
+    /**
      * Initialize the storage instance.
      *
      * @return void.
@@ -92,15 +102,19 @@ trait UploadField
     }
 
     /**
-     * If name already exists, rename it.
+     * 若目标文件名已存在则自动重命名（兼容压缩转换后的新扩展名）.
      *
-     * @param $file
+     * @param  UploadedFile  $file
      * @return void
      */
     public function renameIfExists(UploadedFile $file)
     {
-        if ($this->getStorage()->exists("{$this->getDirectory()}/$this->name")) {
-            $this->name = $this->generateUniqueName($file);
+        $path = $this->buildRelativePath((string) $this->getDirectory(), (string) $this->name);
+
+        if ($this->getStorage()->exists($path)) {
+            $ext = pathinfo((string) $this->name, PATHINFO_EXTENSION);
+            $newName = $this->generateUniqueName($file);
+            $this->name = $ext !== '' ? $this->replaceNameExtension($newName, $ext) : $newName;
         }
     }
 
@@ -109,7 +123,7 @@ trait UploadField
      */
     protected function getUploadPath()
     {
-        return "{$this->getDirectory()}/$this->name";
+        return $this->buildRelativePath((string) $this->getDirectory(), (string) $this->name);
     }
 
     /**
@@ -174,6 +188,33 @@ trait UploadField
     }
 
     /**
+     * 配置当前字段的图片压缩参数，传入 false 可关闭压缩.
+     *
+     * @param  bool|array  $options
+     * @return $this
+     */
+    public function compress($options = true)
+    {
+        if (is_bool($options)) {
+            $this->compressOptions['enable'] = $options;
+        } elseif (is_array($options)) {
+            $this->compressOptions = array_merge($this->compressOptions, $options);
+        }
+
+        return $this;
+    }
+
+    /**
+     * 禁用当前字段的图片上传压缩与格式转换.
+     *
+     * @return $this
+     */
+    public function disableCompress()
+    {
+        return $this->compress(false);
+    }
+
+    /**
      * Upload File.
      *
      * @param  UploadedFile  $file
@@ -204,43 +245,60 @@ trait UploadField
             return $this->responseErrorMessage(trans('admin.uploader.Q_TYPE_DENIED'));
         }
 
-        if ($this->options['override']) {
-            $this->remove();
-        }
-
-        $this->renameIfExists($file);
-
+        // 执行前置图片处理（如 ImageField 的 Intervention 裁剪/滤镜）
         $this->prepareFile($file);
 
-        // if (! is_null($this->storagePermission)) {
-        //     $result = $this->getStorage()->putFileAs($this->getDirectory(), $file, $this->name, $this->storagePermission);
-        // } else {
-        //     $result = $this->getStorage()->putFileAs($this->getDirectory(), $file, $this->name);
-        // }
+        $originalName = $this->name;
+        $compressResult = null;
+        $fileToStore = $file;
 
-        if ($this->isImage($file)) {//如果是图片 需要压缩
-            
-            if (! is_null($this->storagePermission)) {
-                $result = $this->getStorage()->putFileAs($this->getDirectory(), $file, $this->name, $this->storagePermission);
-            } else {
-                $result = $this->getStorage()->putFileAs($this->getDirectory(), $file, $this->name);
+        try {
+            if ($this->isImage($file)) {
+                $compressor = app()->bound(ImageCompressor::class)
+                    ? app(ImageCompressor::class)
+                    : new ImageCompressor();
+
+                $compressResult = $compressor->compress($file, $this->compressOptions);
+
+                if ($compressResult->isConverted()) {
+                    $newName = $this->replaceNameExtension($this->name, $compressResult->getExtension());
+                    if (! Helper::isForbiddenUploadExtension($newName) && Helper::isSafeStoragePath($newName)) {
+                        $this->name = $newName;
+                        $fileToStore = new HttpFile($compressResult->getPath());
+                    }
+                }
             }
-            // 压缩图片并覆盖原始文件
-            $webpPath = $this->compressImage($result);
-            if ($webpPath) {
-                $diskRoot = Storage::disk('public')->path('');
-                $relativePath = str_replace($diskRoot, '', $webpPath);  
-                $path = $this->getDirectory() . '/' . Helper::basename($webpPath);
-                $url = $this->objectUrl($relativePath);
-                // 上传成功
-                return $this->responseUploaded($this->saveFullUrl ? $url : $path, $url);
+
+            if ($this->options['override']) {
+                $this->remove();
             }
-        } else {
-            // 非图片文件直接存储
+
+            $this->renameIfExists($file);
+
+            // 此时最终文件名与扩展名已确定，生成缩略图可与主图扩展名保持一致
+            $this->afterFilePrepared($fileToStore);
+
+            $directory = (string) $this->getDirectory();
+
             if (! is_null($this->storagePermission)) {
-                $result = $this->getStorage()->putFileAs($this->getDirectory(), $file, $this->name, $this->storagePermission);
+                $result = $this->getStorage()->putFileAs($directory, $fileToStore, $this->name, $this->storagePermission);
             } else {
-                $result = $this->getStorage()->putFileAs($this->getDirectory(), $file, $this->name);
+                $result = $this->getStorage()->putFileAs($directory, $fileToStore, $this->name);
+            }
+
+            // 当显式配置保留原图且发生了格式转换时，额外存储一份原文件
+            $deleteOriginal = $this->compressOptions['delete_original']
+                ?? config('admin.upload.image_compress.delete_original', true);
+            if ($result && ! $deleteOriginal && $originalName !== $this->name) {
+                if (! is_null($this->storagePermission)) {
+                    $this->getStorage()->putFileAs($directory, $file, $originalName, $this->storagePermission);
+                } else {
+                    $this->getStorage()->putFileAs($directory, $file, $originalName);
+                }
+            }
+        } finally {
+            if ($compressResult) {
+                $compressResult->cleanup();
             }
         }
 
@@ -256,22 +314,63 @@ trait UploadField
         throw new UploadException(trans('admin.uploader.upload_failed'));
     }
 
+    /**
+     * 判断是否为可处理的位图图片（兼容 PHP 7.1+，排除 SVG）.
+     *
+     * @param  UploadedFile  $file
+     * @return bool
+     */
     protected function isImage($file)
     {
-        $mimeType = $file->getMimeType();
-        return str_starts_with($mimeType, 'image/');
+        $mimeType = (string) $file->getMimeType();
+
+        return Str::startsWith($mimeType, 'image/') && $mimeType !== 'image/svg+xml';
     }
 
-    //压缩图片
-    protected function compressImage($file)
+    /**
+     * 文件压缩及最终命名确定后的钩子（用于生成与主图同扩展名的缩略图等）.
+     *
+     * @param  \SplFileInfo  $file
+     * @return void
+     */
+    protected function afterFilePrepared($file)
     {
-        $path = storage_path('app/public/' . $file);
-        $webpPath = preg_replace('/\.\w+$/', '.webp', $path);
-        Helper::convertToWebP($path, $webpPath);
-        @unlink($path);
+    }
 
-        return new \Illuminate\Http\File($webpPath);
+    /**
+     * 安全替换文件扩展名.
+     *
+     * @param  string  $name
+     * @param  string  $newExtension
+     * @return string
+     */
+    protected function replaceNameExtension(string $name, string $newExtension): string
+    {
+        $ext = strtolower(ltrim($newExtension, '.'));
+        if ($ext === '') {
+            return $name;
+        }
 
+        if (strpos($name, '.') !== false) {
+            return preg_replace('/\.[^.]+$/', '.'.$ext, $name);
+        }
+
+        return $name.'.'.$ext;
+    }
+
+    /**
+     * 规范化拼接磁盘相对路径（统一使用正斜杠，兼容 Windows）.
+     *
+     * @param  string  $directory
+     * @param  string  $name
+     * @return string
+     */
+    protected function buildRelativePath(string $directory, string $name): string
+    {
+        $dir = trim(str_replace('\\', '/', $directory), '/');
+        $file = ltrim(str_replace('\\', '/', $name), '/');
+
+        return $dir === '' ? $file : $dir.'/'.$file;
     }
 
     public function remove()

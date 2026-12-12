@@ -55,15 +55,20 @@ trait ImageField
                     [$method, $arguments] = $this->convertInterventionCall($call['method'], $call['arguments']);
 
                     $image = call_user_func_array([$image, $method], $arguments) ?: $image;
-
-                    // 临时文件通常没有后缀，按 MIME 编码后写回
-                    $image->encodeByMediaType($mime)->save($target);
                 } else {
-                    call_user_func_array(
+                    $image = call_user_func_array(
                         [$image, $call['method']],
                         $call['arguments']
-                    )->save($target, null, $mime);
+                    ) ?: $image;
                 }
+            }
+
+            // 全部处理步骤完成后统一编码写回一次，避免循环内多次有损重编码劣化画质
+            if (static::interventionVersion() >= 3) {
+                // 临时文件通常没有后缀，按 MIME 编码后写回
+                $image->encodeByMediaType($mime)->save($target);
+            } else {
+                $image->save($target, null, $mime);
             }
         }
 
@@ -236,12 +241,12 @@ trait ImageField
     }
 
     /**
-     * Upload file and delete original thumbnail files.
+     * 生成缩略图并按需清理旧缩略图（兼容 UploadedFile 与压缩后的 \Illuminate\Http\File）.
      *
-     * @param  UploadedFile  $file
+     * @param  \SplFileInfo  $file
      * @return $this
      */
-    protected function uploadAndDeleteOriginalThumbnail(UploadedFile $file)
+    protected function uploadAndDeleteOriginalThumbnail(\SplFileInfo $file)
     {
         foreach ($this->thumbnails as $name => $size) {
             // We need to get extension type ( .jpeg , .png ...)

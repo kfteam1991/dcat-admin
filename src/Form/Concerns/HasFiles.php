@@ -26,9 +26,19 @@ trait HasFiles
     protected function handleUploadFile($data)
     {
         $column = $data['upload_column'] ?? null;
-        $file = app('admin.web-uploader')->getUploadedFile() ?: ($data[WebUploader::FILE_NAME] ?? null);
+        $uploader = app('admin.web-uploader');
+        $file = $uploader->getUploadedFile();
 
-        if (!$column || !$file instanceof UploadedFile) {
+        // 分块上传尚未全部完成时 getUploadedFile() 返回 false，不可回退读取残缺分块对象
+        if ($file === false) {
+            return $this->response()->status(true)->send();
+        }
+
+        if ($file === null) {
+            $file = $data[WebUploader::FILE_NAME] ?? null;
+        }
+
+        if (! $column || ! $file instanceof UploadedFile) {
             return;
         }
 
@@ -38,23 +48,27 @@ trait HasFiles
             $field = $this->findFieldByName($column);
         } else {
             // hasMany表单文件上传
-            $relation = explode(',', $relation)[0];
+            $relation = is_array($relation) ? ($relation[0] ?? '') : explode(',', (string) $relation)[0];
 
             $field = $this->getFieldByRelationName($relation, $column);
         }
 
         if ($field && $field instanceof UploadFieldInterface) {
-            if ($results = $this->callUploading($field, $file)) {
-                return $this->sendResponse($results);
+            try {
+                if ($results = $this->callUploading($field, $file)) {
+                    return $this->sendResponse($results);
+                }
+
+                $response = $field->upload($file);
+
+                if ($results = $this->callUploaded($field, $file, $response)) {
+                    return $this->sendResponse($results);
+                }
+
+                return $response;
+            } finally {
+                $uploader->deleteTemporaryFile();
             }
-
-            $response = $field->upload($file);
-
-            if ($results = $this->callUploaded($field, $file, $response)) {
-                return $this->sendResponse($results);
-            }
-
-            return $response;
         }
     }
 
@@ -97,14 +111,15 @@ trait HasFiles
         $filePath = $input['key'] ?? null;
         $relation = $input['_relation'] ?? null;
 
-        if (!$column && !$filePath) {
+        if (! $column || ! $filePath) {
             return;
         }
 
         if (empty($relation)) {
             $field = $this->findFieldByName($column);
         } else {
-            $field = $this->getFieldByRelationName($relation[0], $column);
+            $relationName = is_array($relation) ? ($relation[0] ?? '') : explode(',', (string) $relation)[0];
+            $field = $this->getFieldByRelationName($relationName, $column);
         }
 
         if ($field && $field instanceof UploadFieldInterface) {
@@ -220,16 +235,24 @@ trait HasFiles
             if (empty($input['_relation'])) {
                 $input[$input['_column']] = '';
             } else {
-                [$relation, $relationKey] = $input['_relation'];
-                $keyName = $this->builder()->field($relation)->getKeyName();
+                $relationParts = is_array($input['_relation'])
+                    ? $input['_relation']
+                    : explode(',', (string) $input['_relation']);
+                $relation = $relationParts[0] ?? null;
+                $relationKey = $relationParts[1] ?? null;
+                $relationField = $relation ? $this->builder()->field($relation) : null;
 
-                $input[$relation] = [
-                    $relationKey => [
-                        $keyName => $relationKey,
-                        $input['_column'] => '',
-                        NestedForm::REMOVE_FLAG_NAME => null,
-                    ],
-                ];
+                if ($relation && $relationField) {
+                    $keyName = $relationField->getKeyName();
+
+                    $input[$relation] = [
+                        $relationKey => [
+                            $keyName => $relationKey,
+                            $input['_column'] => '',
+                            NestedForm::REMOVE_FLAG_NAME => null,
+                        ],
+                    ];
+                }
             }
         }
 

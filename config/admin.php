@@ -283,6 +283,44 @@ return [
         // Disks that editor (tinymce / editor.md) uploads may choose via request. null = any disk defined in filesystems.php.
         // 'allowed_disks' => ['public'],
 
+        // 富文本 / Markdown 编辑器图片上传最大字节数（默认 2MB）
+        'editor_max_size' => env('UPLOAD_IMAGE_SIZE', 2 * 1024 * 1024),
+
+        // 图片上传压缩与 WebP 转换配置（默认优先使用 PHP 原生 GD，无需安装 php_imagick）
+        'image_compress' => [
+            // 是否开启图片上传压缩与格式转换
+            'enable'            => env('ADMIN_IMAGE_COMPRESS', true),
+            // 是否转换为 WebP；设为 false 时仅按原格式压缩、缩放与 EXIF 纠偏
+            'convert_to_webp'   => true,
+            // 压缩质量（1-100），用于 WebP 与 JPEG；PNG 原格式保持时自动映射为 zlib 等级 0-9
+            'quality'           => 80,
+            // 最大宽高（像素），超限时等比缩小且不放大；null 或 0 表示不限制
+            'max_width'         => 2560,
+            'max_height'        => 2560,
+            // 安全防护：最大像素数上限（防 Decompression Bomb 内存溢出，默认 2500 万像素）
+            'max_pixels'        => 25000000,
+            // 超出 max_pixels 时的处理策略：'skip'（跳过压缩保留原图）| 'reject'（拒绝上传）
+            'max_pixels_action' => 'skip',
+            // 触发同步压缩的源图最大字节数（默认 20MB），超限跳过压缩防超时；0 表示不限制
+            'max_file_size'     => 20971520,
+            // 驱动优先级：支持 'gd'、'imagick'、'cwebp'
+            'drivers'           => ['gd', 'imagick'],
+            // GIF 处理策略：'skip_animated'（动图无动图驱动时保留原 GIF 防丢帧）| 'skip_all' | 'first_frame'
+            'gif_strategy'      => 'skip_animated',
+            // 源图已是 WebP 时的策略：'skip'（未超限时跳过防二次劣化）| 'recompress'
+            'webp_strategy'     => 'skip',
+            // 未发生缩放或 EXIF 旋转时，仅当产物小于原图才替换，防止越压越大
+            'keep_smaller_only' => true,
+            // 是否去除 EXIF/IPTC 等元数据（在 EXIF 方向纠偏后执行）
+            'strip_metadata'    => true,
+            // 是否删除原图（默认 true，仅保留最终产物；设为 false 且格式转换时额外保留原图）
+            'delete_original'   => true,
+            // 可选 cwebp/gif2webp 命令行驱动配置（仅 drivers 包含 'cwebp' 时生效）
+            'cwebp_binary'      => 'cwebp',
+            'gif2webp_binary'   => 'gif2webp',
+            'binary_timeout'    => 15,
+        ],
+
     ],
 
     /*

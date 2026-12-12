@@ -119,7 +119,16 @@ class Image extends File
     protected function prepareFile(UploadedFile $file)
     {
         $this->callInterventionMethods($file->getRealPath(), $file->getMimeType());
+    }
 
+    /**
+     * 在图片压缩与最终文件名确定后再生成缩略图，避免主图与缩略图后缀不一致产生孤儿文件.
+     *
+     * @param  \SplFileInfo  $file
+     * @return void
+     */
+    protected function afterFilePrepared($file)
+    {
         $this->uploadAndDeleteOriginalThumbnail($file);
     }
 }

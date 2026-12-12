@@ -64,17 +64,22 @@ class File extends Field implements UploadFieldInterface
         $value = Arr::get($input, $this->column);
         $value = array_filter(is_array($value) ? $value : explode(',', $value));
 
-        $rules = $attributes = [];
+        $rules = [];
+        $attributes = [$this->column => $this->label];
         $requiredIf = null;
 
-        $fileLimit = $this->options['fileNumLimit'] ?? 1;
-        if (!empty($value) && $fileLimit > 1){
-            $rules[$this->column][] = function($atribute,$value,$fail)use($fileLimit){
-                $value = array_filter(is_array($value) ? $value : explode(',', $value));
-                if (count($value) > $fileLimit ) {
+        // 单文件字段在提交校验阶段尚未执行 render()->forceOptions()，此处强制上限为 1
+        $fileLimit = ($this instanceof MultipleFile || $this instanceof MultipleImage)
+            ? ($this->options['fileNumLimit'] ?? 10)
+            : 1;
+        if (! empty($value) && count($value) > $fileLimit) {
+            $rules[$this->column][] = function ($attribute, $val, $fail) use ($fileLimit) {
+                $val = array_filter(is_array($val) ? $val : explode(',', (string) $val));
+                if (count($val) > $fileLimit) {
                     $fail(trans('admin.uploader.max_file_limit', ['attribute' => $this->label, 'max' => $fileLimit]));
                 }
             };
+
             return Validator::make($input, $rules, $this->getValidationMessages(), $attributes);
         }
 
@@ -83,7 +88,6 @@ class File extends Field implements UploadFieldInterface
         }
 
         $rules[$this->column] = $requiredIf ?: 'required';
-        $attributes[$this->column] = $this->label;
 
         return Validator::make($input, $rules, $this->getValidationMessages(), $attributes);
     }

@@ -15,7 +15,7 @@
 
 <script require="@tinymce" init="{!! $selector !!}">
     var opts = {!! admin_javascript_json($options) !!};
-    var fileSize = {{env('UPLOAD_IMAGE_SIZE', 2 * 1024 * 1024)}}; //文件（图片）大小；
+    var fileSize = {{ (int) config('admin.upload.editor_max_size', 2 * 1024 * 1024) }}; // 文件（图片）大小限制（字节）
     var alertContent = '文件大小不能超过 ' + fileSize/1024/1024 + ' MB';
 
     opts.selector = '#'+id;
@@ -25,6 +25,9 @@
         //监听粘贴操作  限制粘贴图片大小
         editor.on('paste', function (e) {
             var clipboardData = e.clipboardData || window.clipboardData;
+            if (!clipboardData || !clipboardData.items) {
+                return;
+            }
             var items = clipboardData.items;
             for (var i = 0; i < items.length; i++) {
                 var item = items[i];
@@ -32,7 +35,7 @@
                 if (item.kind === 'file') {
                     var file = item.getAsFile();
                     // 检查文件大小
-                    if (file.size > fileSize) { // 设置最大文件大小为 2MB
+                    if (file && file.size > fileSize) { // 超过配置最大文件大小
                         e.preventDefault(); // 阻止默认粘贴行为
                         alert(alertContent);//提示
                         return;
@@ -82,6 +85,9 @@
                 }
             });
         });
+        editor.on('remove', function () {
+            observer.disconnect();
+        });
     };
 
     opts.file_picker_callback = function (callback, value, meta) {
@@ -91,8 +97,11 @@
             input.setAttribute('accept', 'image/*');
 
             input.onchange = function () {
-                var file = this.files[0];
-                if (file.size > fileSize) { // 限制为 2MB
+                var file = this.files && this.files[0];
+                if (!file) {
+                    return;
+                }
+                if (file.size > fileSize) { // 限制图片大小
                     alert(alertContent);
                     return;
                 }

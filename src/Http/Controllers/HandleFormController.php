@@ -2,15 +2,16 @@
 
 namespace Dcat\Admin\Http\Controllers;
 
+use Dcat\Admin\Admin;
 use Dcat\Admin\Exception\AdminException;
 use Dcat\Admin\Form\Field\Embeds;
 use Dcat\Admin\Form\Field\File;
 use Dcat\Admin\Form\Field\HasMany;
 use Dcat\Admin\Http\JsonResponse;
-use Dcat\Admin\Support\Helper;
 use Dcat\Admin\Traits\HasUploadedFile;
 use Dcat\Admin\Widgets\Form;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 class HandleFormController
 {
@@ -39,9 +40,35 @@ class HandleFormController
     {
         $form = $this->resolveForm($request);
 
+        // 校验表单访问权限，防止未授权用户绕过 authorize() 上传文件
+        if (! $form->passesAuthorization()) {
+            return $form->failedAuthorization();
+        }
+
         $form->form();
 
-        return $this->getField($request, $form)->upload($this->file());
+        $field = $this->getField($request, $form);
+
+        if (! $field instanceof File) {
+            throw new AdminException('Invalid upload field.');
+        }
+
+        $file = $this->file();
+
+        // 分块上传尚未合并完成时返回成功响应等待后续分块，避免向 upload() 传入 false 触发 TypeError
+        if ($file === false) {
+            return Admin::json(['status' => true]);
+        }
+
+        if (! $file instanceof UploadedFile) {
+            return $this->responseErrorMessage('Invalid upload file.');
+        }
+
+        try {
+            return $field->upload($file);
+        } finally {
+            $this->uploader()->deleteTemporaryFile();
+        }
     }
 
     /**
@@ -76,6 +103,11 @@ class HandleFormController
     public function destroyFile(Request $request)
     {
         $form = $this->resolveForm($request);
+
+        // 校验表单访问权限，防止未授权用户绕过 authorize() 删除文件
+        if (! $form->passesAuthorization()) {
+            return $form->failedAuthorization();
+        }
 
         $form->form();
 

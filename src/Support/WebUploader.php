@@ -172,7 +172,9 @@ class WebUploader
 
         $this->temporaryFilePath = $tmpDir.'/'.$newFilename.'.tmp';
 
-        $this->putTempFileContent($this->temporaryFilePath, $tmpDir, $newFilename);
+        if (! $this->putTempFileContent($this->temporaryFilePath, $tmpDir, $newFilename)) {
+            return false;
+        }
 
         return new UploadedFile(
             $this->temporaryFilePath,
@@ -214,33 +216,54 @@ class WebUploader
     }
 
     /**
+     * 合并所有分块到目标临时文件（先加锁再截断写入，防止并发请求提前截断为 0 字节）.
+     *
      * @param  string  $path
      * @param  string  $tmpDir
      * @param  string  $newFilename
+     * @return bool
      */
     protected function putTempFileContent($path, $tmpDir, $newFileame)
     {
-        $out = fopen($path, 'wb');
+        $out = @fopen($path, 'c+b');
 
-        if (flock($out, LOCK_EX)) {
-            for ($index = 0; $index < $this->chunks; $index++) {
-                $partPath = "{$tmpDir}/{$newFileame}.{$index}.part";
-                if (! $in = @fopen($partPath, 'rb')) {
-                    break;
-                }
-
-                while ($buff = fread($in, 4096)) {
-                    fwrite($out, $buff);
-                }
-
-                @fclose($in);
-                @unlink($partPath);
-            }
-
-            flock($out, LOCK_UN);
+        if (! $out) {
+            return false;
         }
 
-        fclose($out);
+        $merged = false;
+
+        try {
+            if (flock($out, LOCK_EX)) {
+                // 加锁后再次确认所有分块均存在，避免已被其他并发请求合并并清理后重复截断
+                if ($this->isComplete($tmpDir, $newFileame)) {
+                    ftruncate($out, 0);
+                    rewind($out);
+
+                    $merged = true;
+                    for ($index = 0; $index < $this->chunks; $index++) {
+                        $partPath = "{$tmpDir}/{$newFileame}.{$index}.part";
+                        if (! $in = @fopen($partPath, 'rb')) {
+                            $merged = false;
+                            break;
+                        }
+
+                        while (($buff = fread($in, 4096)) !== false && $buff !== '') {
+                            fwrite($out, $buff);
+                        }
+
+                        @fclose($in);
+                        @unlink($partPath);
+                    }
+                }
+
+                flock($out, LOCK_UN);
+            }
+        } finally {
+            fclose($out);
+        }
+
+        return $merged;
     }
 
     /**

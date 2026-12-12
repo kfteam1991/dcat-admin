@@ -234,6 +234,12 @@ class AdminServiceProvider extends ServiceProvider
             return Setting::fromDatabase();
         });
         $this->app->singleton('admin.web-uploader', WebUploader::class);
+        $this->app->singleton('admin.image-compressor', function () {
+            return new \Dcat\Admin\Support\ImageCompressor(
+                (array) config('admin.upload.image_compress', [])
+            );
+        });
+        $this->app->alias('admin.image-compressor', \Dcat\Admin\Support\ImageCompressor::class);
         $this->app->singleton(ExceptionHandler::class, config('admin.exception_handler') ?: Handler::class);
         $this->app->singleton('admin.translator', Translator::class);
     }

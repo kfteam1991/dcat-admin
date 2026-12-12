@@ -713,7 +713,7 @@ class Helper
             return strlen($namespace);
         }, SORT_REGULAR, true);
 
-        $prefix = explode($class, '\\')[0];
+        $prefix = explode('\\', $class)[0];
 
         if ($map->isEmpty()) {
             if (Str::startsWith($class, 'App\\')) {
@@ -956,7 +956,7 @@ class Helper
             return $name;
         }
 
-        return last(explode('/', $name));
+        return last(explode('/', str_replace('\\', '/', $name)));
     }
 
     /**
@@ -1003,43 +1003,21 @@ class Helper
     }
         
     /**
-     * 把图片压缩成webp
+     * 把图片压缩并转换为 WebP（优先使用 PHP 原生 GD，无需 php_imagick；可选 Imagick / cwebp）.
      *
-     * @param [type] 输入图片地址
-     * @param [type] 输出图片地址
+     * @param  string  $inputFile   输入图片路径
+     * @param  string  $outputFile  输出图片路径
+     * @param  array  $options      可选覆盖配置
      * @return bool
      */
-    public static function convertToWebP($inputFile, $outputFile)
+    public static function convertToWebP($inputFile, $outputFile, array $options = [])
     {
         try {
-            if (! class_exists(\Imagick::class) || ! is_file($inputFile)) {
-                return false;
-            }
-            // 创建 Imagick 对象
-            $imagick = new \Imagick($inputFile);
+            $compressor = function_exists('app') && app()->bound(ImageCompressor::class)
+                ? app(ImageCompressor::class)
+                : new ImageCompressor();
 
-            // 检查是否是 GIF 格式
-            if ($imagick->getImageFormat() === 'GIF') {
-                // 如果是 GIF，保留帧并生成动态 WebP
-                $imagick = $imagick->coalesceImages(); // 解开所有帧
-                $imagick->stripImage(); //去除元数据
-                foreach ($imagick as $frame) {
-                    $frame->setImageFormat('WEBP'); // 设置帧格式为 WebP
-                    $frame->setOption('webp:lossless', 'true'); // 可选：无损压缩
-                    $frame->setImageDelay($frame->getImageDelay()); // 保留原始延迟时间
-                }
-                $imagick = $imagick->deconstructImages(); // 压缩所有帧
-                $imagick->writeImages($outputFile, true); // 保存为动态 WebP
-            } else {
-                // 如果不是 GIF，则直接转换为静态 WebP
-                $imagick->setImageFormat('WEBP');
-                $imagick->setOption('webp:lossless', 'false'); // 可选：有损压缩
-                $imagick->writeImage($outputFile);
-            }
-
-            return true;
-            // echo "Conversion successful: {$outputFile}\n";
-
+            return $compressor->convertFileToWebp((string) $inputFile, (string) $outputFile, $options);
         } catch (\Throwable $e) {
             // 不要 echo 异常信息：既会泄露服务器路径，也会破坏 JSON 响应
             if (function_exists('report')) {

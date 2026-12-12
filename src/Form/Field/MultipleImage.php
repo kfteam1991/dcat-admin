@@ -51,7 +51,7 @@ class MultipleImage extends Image
                 $this->deleteFile($path);
             }
 
-            return array_values(array_diff($this->original, [$path]));
+            return array_values(array_diff(Helper::array($this->original, true), (array) $path));
         }
 
         $file = Helper::array($file, true);

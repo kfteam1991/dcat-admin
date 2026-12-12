@@ -2,8 +2,11 @@
 
 namespace Dcat\Admin\Http\Controllers;
 
+use Dcat\Admin\Exception\UploadException;
 use Dcat\Admin\Support\Helper;
+use Dcat\Admin\Support\ImageCompressor;
 use Illuminate\Filesystem\FilesystemAdapter;
+use Illuminate\Http\File as HttpFile;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -19,6 +22,12 @@ class TinymceController
             return response()->json(['error' => ['message' => 'Invalid image file.']], 422);
         }
 
+        // 服务端文件大小校验，防止绕过前端限制上传超大文件
+        $maxSize = (int) config('admin.upload.editor_max_size', 2 * 1024 * 1024);
+        if ($maxSize > 0 && $file->getSize() > $maxSize) {
+            return response()->json(['error' => ['message' => 'File size exceeds the allowed limit.']], 422);
+        }
+
         try {
             $dir = Helper::sanitizeUploadDirectory($request->input('dir'));
         } catch (\InvalidArgumentException $e) {
@@ -26,38 +35,44 @@ class TinymceController
         }
 
         $disk = $this->disk();
+        $originalName = $this->generateNewName($file);
+        $newName = $originalName;
+        $fileToStore = $file;
+        $compressResult = null;
 
-        // 生成新文件名（带扩展名）
-        $newName = $this->generateNewName($file);
-        $disk->putFileAs($dir, $file, $newName);
+        try {
+            // 先在本地临时目录完成压缩与格式转换，再统一通过目标 Storage Disk 写入，兼容本地盘与 OSS/S3
+            $compressor = app()->bound(ImageCompressor::class)
+                ? app(ImageCompressor::class)
+                : new ImageCompressor();
 
-        $path = ltrim("{$dir}/{$newName}", '/');
+            $compressResult = $compressor->compress($file);
 
-        // 判断上传的文件是否为可转换的图片
-        if (in_array(strtolower($file->getClientOriginalExtension()), ['jpg', 'jpeg', 'png', 'gif'], true)) {
-            $newWebpName = pathinfo($newName, PATHINFO_FILENAME).'.webp'; // 将扩展名改为 webp
-            $webpRelative = ltrim("{$dir}/{$newWebpName}", '/');
-            // 使用正斜杠统一路径，避免 Windows DIRECTORY_SEPARATOR 导致 file_exists 判断失败
-            $webpPath = storage_path('app/public/'.$webpRelative);
-            // 调用 convertToWebP 方法进行转换
-            $converted = Helper::convertToWebP($file->getRealPath(), $webpPath);
-
-            // 必须先确认 WebP 文件真实存在且大小 > 0，再删除原始文件，
-            // 否则转换中途异常（Imagick 内存不足、磁盘写入失败等）会导致图片永久丢失。
-            if ($converted && file_exists($webpPath) && filesize($webpPath) > 0) {
-                $disk->delete($path);
-
-                return ['location' => $disk->url($webpRelative)];
+            if ($compressResult->isConverted()) {
+                $newName = pathinfo($originalName, PATHINFO_FILENAME).'.'.$compressResult->getExtension();
+                $fileToStore = new HttpFile($compressResult->getPath());
             }
 
-            // 转换失败或 WebP 文件无效，保留原文件，清理可能存在的不完整 WebP
-            if (file_exists($webpPath) && filesize($webpPath) === 0) {
-                @unlink($webpPath);
+            $stored = $disk->putFileAs($dir, $fileToStore, $newName);
+            if (! $stored) {
+                return response()->json(['error' => ['message' => 'Failed to store uploaded image.']], 500);
+            }
+
+            // 若显式配置保留原图且发生了格式转换，额外存储一份原文件
+            if (! config('admin.upload.image_compress.delete_original', true) && $originalName !== $newName) {
+                $disk->putFileAs($dir, $file, $originalName);
+            }
+
+            $relativePath = ltrim(($dir !== '' ? $dir.'/' : '').$newName, '/');
+
+            return ['location' => $disk->url($relativePath)];
+        } catch (UploadException $e) {
+            return response()->json(['error' => ['message' => $e->getMessage()]], 422);
+        } finally {
+            if ($compressResult) {
+                $compressResult->cleanup();
             }
         }
-
-        // 返回原文件的访问 URL
-        return ['location' => $disk->url($path)];
     }
 
     protected function generateNewName(UploadedFile $file)
