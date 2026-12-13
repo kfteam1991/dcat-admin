@@ -190,6 +190,7 @@ return [
         'upload_success_message' => '已成功上传:success个文件',
         'go_on_add'              => '继续添加',
         'Q_TYPE_DENIED'          => '对不起，不允许上传此类型文件',
+        'invalid_file_path'      => '文件路径无效，请重新上传文件',
         'Q_EXCEED_NUM_LIMIT'     => '对不起，已超出文件上传数量限制，最多只能上传:num个文件',
         'F_EXCEED_SIZE'          => '对不起，当前选择的文件过大',
         'Q_EXCEED_SIZE_LIMIT'    => '对不起，已超出文件大小限制',

@@ -638,9 +638,12 @@ class Model
 
         // 只接受通过 $grid->column()->sortable() 注册过的排序字段，
         // 避免任意字段名导致 SQL 报错（500）或把模型方法当作关联调用；未注册任何排序列时同样拒绝
-        if (! isset($this->sortableColumns[$column])) {
+        if (! array_key_exists($column, $this->sortableColumns)) {
             return [null, null, null];
         }
+
+        // CAST 类型以 sortable() 注册时为准，忽略请求里传入的 cast
+        $cast = $this->sortableColumns[$column];
 
         return [$column, $type, $cast ?: null];
     }
@@ -649,12 +652,15 @@ class Model
      * 注册允许排序的字段.
      *
      * @param  string  $column
+     * @param  string|null  $cast
      * @return $this
      */
-    public function addSortableColumn($column)
+    public function addSortableColumn($column, $cast = null)
     {
         if (is_string($column) && $column !== '') {
-            $this->sortableColumns[$column] = true;
+            $this->sortableColumns[$column] = (is_string($cast) && $cast !== '' && static::isValidSortCast($cast))
+                ? trim($cast)
+                : null;
         }
 
         return $this;

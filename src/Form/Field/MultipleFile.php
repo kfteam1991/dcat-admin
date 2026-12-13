@@ -46,14 +46,15 @@ class MultipleFile extends File
     protected function prepareInputValue($file)
     {
         if ($path = request(static::FILE_DELETE_FLAG)) {
-            if ($this->isDeletablePath($path)) {
+            // 只能删除本记录原有的文件或当前会话刚上传的文件
+            if ($this->canDeletePath($path)) {
                 $this->deleteFile($path);
             }
 
             return array_values(array_diff(Helper::array($this->original, true), (array) $path));
         }
 
-        $file = Helper::array($file, true);
+        $file = $this->filterSubmittedPaths(Helper::array($file, true));
 
         $this->destroyIfChanged($file);
 

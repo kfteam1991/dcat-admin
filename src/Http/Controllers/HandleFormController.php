@@ -119,14 +119,25 @@ class HandleFormController
 
         $paths = array_filter((array) $request->input('key'), 'is_string');
 
-        // 只允许删除该字段上传目录下的文件，防止任意文件删除
+        if (! $paths) {
+            return $this->responseErrorMessage('Invalid file path.');
+        }
+
+        // 工具表单的已有文件来自 default() 数据，填充后字段才能识别哪些文件属于该表单
+        if (is_callable([$form, 'default']) && is_array($data = $form->default())) {
+            $field->setOriginal($data);
+        }
+
+        // 只允许删除该字段上传目录下、且属于该表单已有数据或当前会话刚上传的文件
         foreach ($paths as $path) {
-            if (! $field->isDeletablePath($path)) {
+            if (! $field->canDeletePath($path)) {
                 return $this->responseErrorMessage('Invalid file path.');
             }
         }
 
         $field->deleteFile($paths);
+
+        $field->forgetUploadedPaths($paths);
 
         return $this->responseDeleted();
     }

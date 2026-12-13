@@ -319,7 +319,18 @@ return [
             'cwebp_binary'      => 'cwebp',
             'gif2webp_binary'   => 'gif2webp',
             'binary_timeout'    => 15,
+            // 动图防护：最大帧数、帧数 × 宽 × 高的总像素上限（超出时按 max_pixels_action 处理）
+            'max_frames'           => 300,
+            'max_animation_pixels' => 100000000,
+            // Imagick 资源上限：内存与磁盘为字节数，时间为秒；0 表示不限制
+            'imagick_memory_limit' => 268435456,
+            'imagick_disk_limit'   => 1073741824,
+            'imagick_time_limit'   => 60,
         ],
+
+        // 数据表单保存文件字段时，只接受本记录原有文件或当前会话上传的文件路径（防止挂接/删除其他记录的文件）。
+        // 若使用了不经过 responseUploaded() 的自定义上传接口，可关闭此项。
+        'verify_submitted_paths' => true,
 
     ],
 

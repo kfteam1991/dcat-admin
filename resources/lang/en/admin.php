@@ -189,6 +189,7 @@ return [
         'upload_success_message' => ':success files uploaded successfully',
         'go_on_add'              => 'New File',
         'Q_TYPE_DENIED'          => 'Sorry, the type of this file is not allowed!',
+        'invalid_file_path'      => 'Invalid file path, please upload the file again.',
         'Q_EXCEED_NUM_LIMIT'     => 'Sorry, maximum number of allowable file uploads has been exceeded!',
         'F_EXCEED_SIZE'          => 'Sorry，the maximum file-size has been exceeded!',
         'Q_EXCEED_SIZE_LIMIT'    => 'Sorry, the maximum file-size has been exceeded!',

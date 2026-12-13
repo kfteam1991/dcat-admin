@@ -5,6 +5,7 @@ namespace Dcat\Admin\Form\Field;
 use Dcat\Admin\Exception\UploadException;
 use Dcat\Admin\Support\Helper;
 use Dcat\Admin\Support\ImageCompressor;
+use Dcat\Admin\Support\UploadedFileRegistry;
 use Dcat\Admin\Traits\HasUploadedFile;
 use Illuminate\Http\File as HttpFile;
 use Illuminate\Support\Arr;
@@ -188,12 +189,14 @@ trait UploadField
     }
 
     /**
-     * 配置当前字段的图片压缩参数，传入 false 可关闭压缩.
+     * 配置当前字段的服务端图片压缩参数，传入 false 可关闭压缩.
+     *
+     * 注意：compress() 是 WebUploader 已有的前端压缩选项，这里使用不同的方法名以免 trait 方法冲突.
      *
      * @param  bool|array  $options
      * @return $this
      */
-    public function compress($options = true)
+    public function imageCompress($options = true)
     {
         if (is_bool($options)) {
             $this->compressOptions['enable'] = $options;
@@ -209,9 +212,9 @@ trait UploadField
      *
      * @return $this
      */
-    public function disableCompress()
+    public function disableImageCompress()
     {
-        return $this->compress(false);
+        return $this->imageCompress(false);
     }
 
     /**
@@ -555,25 +558,252 @@ trait UploadField
      */
     public function isDeletablePath($path)
     {
-        if (! is_string($path) || $path === '') {
-            return false;
-        }
+        $path = $this->normalizeStoragePath($path);
 
-        $prefix = $this->getStorage()->url('');
-
-        if ($prefix && strpos($path, $prefix) === 0) {
-            $path = substr($path, strlen($prefix));
-        }
-
-        $path = ltrim(str_replace('\\', '/', $path), '/');
-
-        if (! Helper::isSafeStoragePath($path)) {
+        if ($path === null || ! Helper::isSafeStoragePath($path)) {
             return false;
         }
 
         $directory = trim(str_replace('\\', '/', (string) $this->getDirectory()), '/');
 
         return $directory === '' || strpos($path, $directory.'/') === 0;
+    }
+
+    /**
+     * 判断请求传入的文件路径是否允许删除：必须位于字段目录下，
+     * 且属于本条记录原有的文件或当前会话刚上传的文件（防止删除同目录下其他记录的文件）.
+     *
+     * @param  mixed  $path
+     * @return bool
+     */
+    public function canDeletePath($path)
+    {
+        if (! $this->isDeletablePath($path)) {
+            return false;
+        }
+
+        // 默认值通常是共享的公共文件，不允许通过删除接口删除；
+        // 无 session 的场景（如无状态接口）无法追踪上传记录，退回到目录校验
+        return $this->ownsPath($path, false) || ! UploadedFileRegistry::available();
+    }
+
+    /**
+     * 判断路径是否属于当前字段：本条记录原有的值、（可选）字段默认值或当前会话上传的文件.
+     *
+     * @param  mixed  $path
+     * @param  bool  $includeDefault
+     * @return bool
+     */
+    public function ownsPath($path, bool $includeDefault = true)
+    {
+        $normalized = $this->normalizeStoragePath($path);
+
+        if ($normalized === null) {
+            return false;
+        }
+
+        foreach ($this->knownFilePaths($includeDefault) as $known) {
+            if ($this->normalizeStoragePath($known) === $normalized) {
+                return true;
+            }
+        }
+
+        return UploadedFileRegistry::has($path) || UploadedFileRegistry::has($normalized);
+    }
+
+    /**
+     * 当前字段已知的合法文件路径（原始值 + 可选默认值）.
+     *
+     * @param  bool  $includeDefault
+     * @return array
+     */
+    protected function knownFilePaths(bool $includeDefault = true)
+    {
+        $paths = Helper::array($this->original, true);
+        $default = null;
+
+        if ($includeDefault) {
+            try {
+                $default = $this->default();
+            } catch (\Throwable $e) {
+                $default = null;
+            }
+        }
+
+        if ($default) {
+            $paths = array_merge($paths, Helper::array($default, true));
+        }
+
+        return array_filter($paths, 'is_string');
+    }
+
+    /**
+     * 是否校验表单提交的文件路径（仅数据表单，工具表单不会自动删除文件）.
+     *
+     * @return bool
+     */
+    protected function shouldVerifySubmittedPaths()
+    {
+        return $this->form instanceof \Dcat\Admin\Form
+            && config('admin.upload.verify_submitted_paths', true);
+    }
+
+    /**
+     * 判断表单提交的文件路径是否可以保存.
+     *
+     * @param  mixed  $path
+     * @return bool
+     */
+    public function isAcceptableSubmittedPath($path)
+    {
+        if (! $this->shouldVerifySubmittedPaths()) {
+            return true;
+        }
+
+        if ($this->ownsPath($path)) {
+            return true;
+        }
+
+        return ! UploadedFileRegistry::available() && $this->isDeletablePath($path);
+    }
+
+    /**
+     * 找出表单提交值中不可接受的路径.
+     *
+     * @param  mixed  $value
+     * @return array
+     */
+    public function rejectedSubmittedPaths($value)
+    {
+        if (! $this->shouldVerifySubmittedPaths()) {
+            return [];
+        }
+
+        $rejected = [];
+
+        foreach (Helper::array($value, true) as $path) {
+            if (! is_string($path) || ! $this->isAcceptableSubmittedPath($path)) {
+                $rejected[] = $path;
+            }
+        }
+
+        return $rejected;
+    }
+
+    /**
+     * 过滤表单提交值，去掉伪造的文件路径，防止把其他记录的文件挂到本记录后再通过修改字段删除.
+     *
+     * @param  mixed  $value
+     * @return mixed
+     */
+    protected function filterSubmittedPaths($value)
+    {
+        if (! $this->shouldVerifySubmittedPaths() || $value === null || $value === '' || $value === []) {
+            return $value;
+        }
+
+        // 只过滤来自请求的路径；saving 等回调中由开发者设置的值不在请求里，保持原样
+        // 多文件字段在前端可能以逗号分隔字符串提交，需要将拆分后的路径一并纳入请求集合
+        $requestValues = [];
+        foreach (Arr::flatten(request()->all()) as $item) {
+            if (! is_string($item) || $item === '') {
+                continue;
+            }
+
+            $requestValues[$item] = true;
+
+            if (strpos($item, ',') !== false) {
+                foreach (explode(',', $item) as $part) {
+                    $part = trim($part);
+                    if ($part !== '') {
+                        $requestValues[$part] = true;
+                    }
+                }
+            }
+        }
+
+        $accept = function ($path) use ($requestValues) {
+            return is_string($path)
+                && (! isset($requestValues[$path]) || $this->isAcceptableSubmittedPath($path));
+        };
+
+        if (is_array($value)) {
+            return array_values(array_filter($value, $accept));
+        }
+
+        if ($accept($value)) {
+            return $value;
+        }
+
+        // 单文件字段被拒绝时保持原值（original 已被格式化为数组）
+        $original = Helper::array($this->original, true);
+
+        return $original ? reset($original) : null;
+    }
+
+    /**
+     * 从当前会话的上传记录中清理指定路径（同时清理相对路径与完整 URL 两种 key，避免残留）.
+     *
+     * @param  string|array  $paths
+     * @return void
+     */
+    public function forgetUploadedPaths($paths)
+    {
+        $targets = [];
+
+        foreach ((array) $paths as $path) {
+            if (! is_string($path) || $path === '') {
+                continue;
+            }
+
+            $targets[] = $path;
+
+            $normalized = $this->normalizeStoragePath($path);
+            if ($normalized !== null) {
+                $targets[] = $normalized;
+
+                try {
+                    $url = $this->objectUrl($normalized);
+                    if (is_string($url) && $url !== '') {
+                        $targets[] = $url;
+                    }
+                } catch (\Throwable $e) {
+                    // 忽略不支持生成 URL 的存储驱动
+                }
+            }
+        }
+
+        if ($targets) {
+            UploadedFileRegistry::forget($targets);
+        }
+    }
+
+    /**
+     * 将 URL 或路径规范化为磁盘相对路径.
+     *
+     * @param  mixed  $path
+     * @return string|null
+     */
+    protected function normalizeStoragePath($path)
+    {
+        if (! is_string($path) || $path === '') {
+            return null;
+        }
+
+        try {
+            $prefix = (string) $this->getStorage()->url('');
+        } catch (\Throwable $e) {
+            // 部分驱动不支持生成 URL
+            $prefix = '';
+        }
+
+        if ($prefix !== '' && strpos($path, $prefix) === 0) {
+            $path = substr($path, strlen($prefix));
+        }
+
+        $path = ltrim(str_replace('\\', '/', $path), '/');
+
+        return $path === '' ? null : $path;
     }
 
     /**

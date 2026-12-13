@@ -34,6 +34,13 @@ class ImageCompressor
         'cwebp_binary'      => 'cwebp',
         'gif2webp_binary'   => 'gif2webp',
         'binary_timeout'    => 15,
+        // 动图防护：最大帧数与"帧数 × 宽 × 高"总像素上限
+        'max_frames'           => 300,
+        'max_animation_pixels' => 100000000,
+        // Imagick 资源上限（字节 / 秒），防止超大或恶意图片耗尽内存与磁盘
+        'imagick_memory_limit' => 268435456,
+        'imagick_disk_limit'   => 1073741824,
+        'imagick_time_limit'   => 60,
     ];
 
     /**
@@ -131,7 +138,23 @@ class ImageCompressor
                 return $this->skippedResult($sourcePath, 'gif', 'image/gif', $originalSize);
             }
 
-            $isAnimated = static::isAnimatedGif($sourcePath);
+            $maxFrames = max(0, (int) ($config['max_frames'] ?? 0));
+            $frames = static::countGifFrames($sourcePath, $maxFrames > 0 ? $maxFrames + 1 : 0);
+            $isAnimated = $frames >= 2;
+
+            // 动图展开后占用 = 帧数 × 宽 × 高，仅检查首帧尺寸会被多帧小体积 GIF 绕过
+            $maxAnimationPixels = (int) ($config['max_animation_pixels'] ?? 0);
+            if ($isAnimated && (
+                ($maxFrames > 0 && $frames > $maxFrames)
+                || ($maxAnimationPixels > 0 && ((float) $frames * (float) $width * (float) $height) > $maxAnimationPixels)
+            )) {
+                if (($config['max_pixels_action'] ?? 'skip') === 'reject') {
+                    throw new UploadException('Animated image exceeds the maximum allowed frames or pixels.');
+                }
+
+                return $this->skippedResult($sourcePath, 'gif', 'image/gif', $originalSize);
+            }
+
             if ($isAnimated && $gifStrategy === 'first_frame') {
                 $isAnimated = false;
             }
@@ -211,7 +234,9 @@ class ImageCompressor
         }
 
         // 防止“越压越大”：未缩放且未发生 EXIF 旋转纠偏时，若产物不小于原图则回退原文件
-        if (! empty($config['keep_smaller_only']) && ! $transformed && $originalSize > 0 && $compressedSize >= $originalSize) {
+        // 但源图含 EXIF 等元数据且要求清除时仍使用产物，避免 GPS 等隐私信息原样保留
+        $mustStripMetadata = ! empty($config['strip_metadata']) && static::containsMetadata($sourcePath);
+        if (! empty($config['keep_smaller_only']) && ! $transformed && ! $mustStripMetadata && $originalSize > 0 && $compressedSize >= $originalSize) {
             @unlink($tempOut);
 
             return $this->skippedResult($sourcePath, $normalizedExt, $mimeType, $originalSize);
@@ -297,35 +322,134 @@ class ImageCompressor
      */
     public static function isAnimatedGif(string $path): bool
     {
+        return static::countGifFrames($path, 2) >= 2;
+    }
+
+    /**
+     * 按 GIF 块结构流式统计帧数（图像描述符数量），不依赖可省略的图形控制扩展块.
+     *
+     * @param  string  $path
+     * @param  int  $limit  达到该数量即停止统计，0 表示不限制
+     * @return int
+     */
+    public static function countGifFrames(string $path, int $limit = 0): int
+    {
         if (! is_file($path) || ! is_readable($path)) {
-            return false;
+            return 0;
         }
 
         $fp = @fopen($path, 'rb');
         if (! $fp) {
-            return false;
+            return 0;
         }
 
         $frames = 0;
-        $tail = '';
 
         try {
-            while (! feof($fp) && $frames < 2) {
-                $chunk = fread($fp, 102400); // 100KB 分块
-                if ($chunk === false || $chunk === '') {
+            $header = fread($fp, 13);
+            if (! is_string($header) || strlen($header) < 13 || ! in_array(substr($header, 0, 6), ['GIF87a', 'GIF89a'], true)) {
+                return 0;
+            }
+
+            // 跳过全局颜色表
+            $flags = ord($header[10]);
+            if ($flags & 0x80) {
+                fseek($fp, 3 * (2 << ($flags & 0x07)), SEEK_CUR);
+            }
+
+            while (! feof($fp)) {
+                $introducer = fread($fp, 1);
+                if ($introducer === false || $introducer === '' || $introducer === "\x3B") {
                     break;
                 }
 
-                $buffer = $tail.$chunk;
-                $frames += preg_match_all('#\x21\xF9\x04.{4}\x00[\x2C\x21]#s', $buffer);
-                // 保留末尾 16 字节防止标记跨块被截断
-                $tail = strlen($buffer) > 16 ? substr($buffer, -16) : $buffer;
+                if ($introducer === "\x21") {
+                    // 扩展块：标签 + 数据子块
+                    if (fread($fp, 1) === false || ! static::skipGifSubBlocks($fp)) {
+                        break;
+                    }
+
+                    continue;
+                }
+
+                if ($introducer !== "\x2C") {
+                    break; // 结构异常
+                }
+
+                $frames++;
+                if ($limit > 0 && $frames >= $limit) {
+                    break;
+                }
+
+                $descriptor = fread($fp, 9);
+                if (! is_string($descriptor) || strlen($descriptor) < 9) {
+                    break;
+                }
+
+                // 跳过局部颜色表与 LZW 最小码长
+                $localFlags = ord($descriptor[8]);
+                if ($localFlags & 0x80) {
+                    fseek($fp, 3 * (2 << ($localFlags & 0x07)), SEEK_CUR);
+                }
+                fseek($fp, 1, SEEK_CUR);
+
+                if (! static::skipGifSubBlocks($fp)) {
+                    break;
+                }
             }
         } finally {
             fclose($fp);
         }
 
-        return $frames >= 2;
+        return $frames;
+    }
+
+    /**
+     * 跳过 GIF 数据子块序列（以长度 0 的块结束）.
+     *
+     * @param  resource  $fp
+     * @return bool
+     */
+    protected static function skipGifSubBlocks($fp): bool
+    {
+        while (true) {
+            $size = fread($fp, 1);
+            if ($size === false || $size === '') {
+                return false;
+            }
+
+            $size = ord($size);
+            if ($size === 0) {
+                return true;
+            }
+
+            if (fseek($fp, $size, SEEK_CUR) !== 0) {
+                return false;
+            }
+        }
+    }
+
+    /**
+     * 粗略判断图片是否包含 EXIF / XMP 等元数据（只读取文件头部）.
+     *
+     * @param  string  $path
+     * @return bool
+     */
+    public static function containsMetadata(string $path): bool
+    {
+        if (! is_file($path) || ! is_readable($path)) {
+            return false;
+        }
+
+        $head = @file_get_contents($path, false, null, 0, 262144);
+        if (! is_string($head) || $head === '') {
+            return false;
+        }
+
+        return strpos($head, "Exif\x00\x00") !== false   // JPEG APP1 EXIF
+            || strpos($head, 'http://ns.adobe.com/xap/1.0/') !== false // XMP
+            || strpos($head, 'eXIf') !== false            // PNG EXIF chunk
+            || (substr($head, 0, 4) === 'RIFF' && (strpos($head, 'EXIF') !== false || strpos($head, 'XMP ') !== false));
     }
 
     /**
@@ -598,13 +722,9 @@ class ImageCompressor
         $imagick = null;
         $coalesced = null;
         $deconstructed = null;
+        $restoreLimits = $this->applyImagickResourceLimits($config);
 
         try {
-            $maxPixels = (int) ($config['max_pixels'] ?? 0);
-            if ($maxPixels > 0 && defined('\Imagick::RESOURCELIMIT_AREA')) {
-                @\Imagick::setResourceLimit(\Imagick::RESOURCELIMIT_AREA, $maxPixels * 8);
-            }
-
             $imagick = new \Imagick($source);
             $quality = max(1, min(100, (int) ($config['quality'] ?? 80)));
             $maxW = ! empty($config['max_width']) ? (int) $config['max_width'] : null;
@@ -677,7 +797,60 @@ class ImageCompressor
                     }
                 }
             }
+
+            $restoreLimits();
         }
+    }
+
+    /**
+     * 设置 Imagick 资源上限（像素面积、内存、映射、磁盘、时间），返回恢复原值的回调.
+     *
+     * Imagick 的资源限制是进程级的，处理完成后需要恢复，避免影响同一进程中的其他代码.
+     *
+     * @param  array  $config
+     * @return \Closure
+     */
+    protected function applyImagickResourceLimits(array $config): \Closure
+    {
+        $limits = [];
+        $maxPixels = (int) ($config['max_pixels'] ?? 0);
+        $memory = (int) ($config['imagick_memory_limit'] ?? 0);
+        $disk = (int) ($config['imagick_disk_limit'] ?? 0);
+        $time = (int) ($config['imagick_time_limit'] ?? 0);
+
+        $wanted = [
+            'RESOURCELIMIT_AREA'   => $maxPixels > 0 ? $maxPixels * 8 : 0,
+            'RESOURCELIMIT_MEMORY' => $memory,
+            'RESOURCELIMIT_MAP'    => $memory > 0 ? $memory * 2 : 0,
+            'RESOURCELIMIT_DISK'   => $disk,
+            'RESOURCELIMIT_TIME'   => $time,
+        ];
+
+        foreach ($wanted as $name => $value) {
+            $constant = '\Imagick::'.$name;
+            if ($value <= 0 || ! defined($constant)) {
+                continue;
+            }
+
+            $type = constant($constant);
+
+            try {
+                $limits[$type] = \Imagick::getResourceLimit($type);
+                \Imagick::setResourceLimit($type, $value);
+            } catch (\Throwable $e) {
+                unset($limits[$type]);
+            }
+        }
+
+        return function () use ($limits) {
+            foreach ($limits as $type => $previous) {
+                try {
+                    \Imagick::setResourceLimit($type, $previous);
+                } catch (\Throwable $e) {
+                    // 忽略恢复失败
+                }
+            }
+        };
     }
 
     /**

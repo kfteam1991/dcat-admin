@@ -7,6 +7,7 @@ use Dcat\Admin\Contracts\UploadField as UploadFieldInterface;
 use Dcat\Admin\Form\Builder;
 use Dcat\Admin\Form\Field;
 use Dcat\Admin\Form\NestedForm;
+use Dcat\Admin\Support\UploadedFileRegistry;
 use Dcat\Admin\Support\WebUploader;
 use Illuminate\Support\Arr;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -56,12 +57,16 @@ trait HasFiles
         if ($field && $field instanceof UploadFieldInterface) {
             try {
                 if ($results = $this->callUploading($field, $file)) {
+                    UploadedFileRegistry::rememberFromResponse($results);
+
                     return $this->sendResponse($results);
                 }
 
                 $response = $field->upload($file);
 
                 if ($results = $this->callUploaded($field, $file, $response)) {
+                    UploadedFileRegistry::rememberFromResponse($results);
+
                     return $this->sendResponse($results);
                 }
 
@@ -130,15 +135,21 @@ trait HasFiles
                 return $this->response()->status(false)->message('Invalid file path.')->send();
             }
 
-            if (method_exists($field, 'isDeletablePath')) {
+            if (method_exists($field, 'canDeletePath')) {
                 foreach ($paths as $path) {
-                    if (!$field->isDeletablePath($path)) {
+                    if (! $field->canDeletePath($path)) {
                         return $this->response()->status(false)->message('Invalid file path.')->send();
                     }
                 }
             }
 
-            $this->deleteFile($field, $filePath);
+            $this->deleteFile($field, $paths);
+
+            if (method_exists($field, 'forgetUploadedPaths')) {
+                $field->forgetUploadedPaths($paths);
+            } else {
+                UploadedFileRegistry::forget($paths);
+            }
 
             return $this
                 ->response()
@@ -229,7 +240,16 @@ trait HasFiles
             return $input;
         }
 
-        $input[Field::FILE_DELETE_FLAG] = $input['key'];
+        $input[Field::FILE_DELETE_FLAG] = $input['key'] ?? null;
+
+        if (empty($input['_column']) || ! is_string($input['_column'])) {
+            // 缺少字段名时无法定位要删除的文件，只保留删除标记，避免 Undefined array key 导致 500
+            $input = Arr::only($input, [Field::FILE_DELETE_FLAG]);
+
+            $this->request->replace($input);
+
+            return $input;
+        }
 
         if (!empty($input['_column'])) {
             if (empty($input['_relation'])) {

@@ -51,7 +51,7 @@ trait HasHeader
      */
     public function sortable($columnName = null, $cast = null)
     {
-        $this->grid->model()->addSortableColumn($columnName ?: $this->getName());
+        $this->grid->model()->addSortableColumn($columnName ?: $this->getName(), $cast);
 
         $sorter = new Sorter($this->grid, $columnName ?: $this->getName(), $cast);
 

@@ -62,11 +62,20 @@ class File extends Field implements UploadFieldInterface
         }
 
         $value = Arr::get($input, $this->column);
-        $value = array_filter(is_array($value) ? $value : explode(',', $value));
+        $value = array_filter(is_array($value) ? $value : explode(',', (string) $value));
 
         $rules = [];
         $attributes = [$this->column => $this->label];
         $requiredIf = null;
+
+        // 提交的文件路径必须是本记录原有文件或当前会话上传的文件，防止挂接并在之后删除其他记录的文件
+        if ($this->rejectedSubmittedPaths($value)) {
+            $rules[$this->column][] = function ($attribute, $val, $fail) {
+                $fail(trans('admin.uploader.invalid_file_path'));
+            };
+
+            return Validator::make($input, $rules, $this->getValidationMessages(), $attributes);
+        }
 
         // 单文件字段在提交校验阶段尚未执行 render()->forceOptions()，此处强制上限为 1
         $fileLimit = ($this instanceof MultipleFile || $this instanceof MultipleImage)
@@ -100,6 +109,8 @@ class File extends Field implements UploadFieldInterface
         if (request()->has(static::FILE_DELETE_FLAG)) {
             return $this->destroy();
         }
+
+        $file = $this->filterSubmittedPaths($file);
 
         $this->destroyIfChanged($file);
 

@@ -5,6 +5,7 @@ namespace Dcat\Admin\Traits;
 use Dcat\Admin\Admin;
 use Dcat\Admin\Form\Field\File;
 use Dcat\Admin\Support\Helper;
+use Dcat\Admin\Support\UploadedFileRegistry;
 use Dcat\Admin\Support\WebUploader;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Storage;
@@ -94,6 +95,9 @@ trait HasUploadedFile
      */
     public function responseUploaded(string $path, string $url)
     {
+        // 记录本会话上传的文件，表单保存与删除时据此判断文件归属
+        UploadedFileRegistry::remember([$path, $url]);
+
         return Admin::json([
             'id'   => $path,
             'name' => Helper::basename($path),
