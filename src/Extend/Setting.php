@@ -4,12 +4,14 @@ namespace Dcat\Admin\Extend;
 
 use Dcat\Admin\Admin;
 use Dcat\Admin\Contracts\LazyRenderable;
+use Dcat\Admin\Traits\AuthorizesByRoutePermission;
 use Dcat\Admin\Traits\LazyWidget;
 use Dcat\Admin\Widgets\Form;
 
 abstract class Setting extends Form implements LazyRenderable
 {
     use LazyWidget;
+    use AuthorizesByRoutePermission;
 
     /**
      * @var ServiceProvider
@@ -30,6 +32,17 @@ abstract class Setting extends Form implements LazyRenderable
 
             $this->payload(['_extension_' => $extension->getName()]);
         }
+    }
+
+    /**
+     * 修改扩展配置需要扩展管理权限；子类可覆写以放宽或收紧.
+     *
+     * @param  mixed  $user
+     * @return bool
+     */
+    protected function authorize($user): bool
+    {
+        return $this->userCanAccessAdminRoute($user, 'PUT', 'auth/extensions');
     }
 
     /**

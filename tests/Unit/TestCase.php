@@ -77,6 +77,27 @@ abstract class TestCase extends BaseTestCase
 
         $app->singleton('admin.context', \Dcat\Admin\Support\Context::class);
         $app->singleton('admin.translator', \Dcat\Admin\Support\Translator::class);
+        $app->singleton('admin.app', \Dcat\Admin\Application::class);
+        $app->singleton(\Dcat\Admin\Contracts\ExceptionHandler::class, \Dcat\Admin\Exception\Handler::class);
+        $app->instance(\Illuminate\Contracts\Debug\ExceptionHandler::class, new class implements \Illuminate\Contracts\Debug\ExceptionHandler {
+            public function report(\Throwable $e)
+            {
+            }
+
+            public function shouldReport(\Throwable $e)
+            {
+                return false;
+            }
+
+            public function render($request, \Throwable $e)
+            {
+                throw $e;
+            }
+
+            public function renderForConsole($output, \Throwable $e)
+            {
+            }
+        });
         $app->bind('admin.web-uploader', \Dcat\Admin\Support\WebUploader::class);
 
         $this->setRequest([]);
