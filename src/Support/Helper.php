@@ -1200,6 +1200,69 @@ class Helper
     }
 
     /**
+     * 转义输出到 HTML（文本或属性值）中的内容.
+     *
+     * 已转义的实体不会被重复转义；Htmlable 对象视为可信 HTML 原样输出.
+     *
+     * @param  mixed  $value
+     * @return string
+     */
+    public static function escapeHtml($value)
+    {
+        if ($value instanceof Htmlable) {
+            return $value->toHtml();
+        }
+
+        if ($value === null || is_bool($value)) {
+            return '';
+        }
+
+        if (is_array($value) || (is_object($value) && ! method_exists($value, '__toString'))) {
+            return '';
+        }
+
+        return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8', false);
+    }
+
+    /**
+     * 过滤用于 href / src 的 URL：只允许 http、https、mailto、tel 及相对地址，
+     * 其他协议（javascript:、data:、vbscript: 等）返回 $fallback.
+     *
+     * 返回值未转义，输出到属性时仍需配合 escapeHtml 使用.
+     *
+     * @param  mixed  $url
+     * @param  array  $allowedSchemes
+     * @param  string  $fallback
+     * @return string
+     */
+    public static function safeUrl($url, array $allowedSchemes = ['http', 'https', 'mailto', 'tel'], $fallback = '#')
+    {
+        if ($url instanceof Htmlable) {
+            $url = $url->toHtml();
+        }
+
+        if (! is_scalar($url)) {
+            return $fallback;
+        }
+
+        $url = trim((string) $url);
+
+        if ($url === '') {
+            return '';
+        }
+
+        // 浏览器解析协议时会忽略控制字符与空白，先去掉再判断.
+        $normalized = preg_replace('/[\x00-\x20\x7f]+/', '', html_entity_decode($url, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+
+        if (preg_match('/^([a-z][a-z0-9+.\-]*):/i', $normalized, $matches)) {
+            return in_array(strtolower($matches[1]), $allowedSchemes, true) ? $url : $fallback;
+        }
+
+        // 无协议的相对地址（含 //host 形式）不会执行脚本.
+        return $url;
+    }
+
+    /**
      * 判断磁盘内的相对路径是否安全（不含目录穿越、空字节等）.
      *
      * @param  string|null  $path

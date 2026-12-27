@@ -2,9 +2,12 @@
 
 namespace Dcat\Admin\Http\Controllers;
 
+use Dcat\Admin\Admin;
 use Dcat\Admin\Form;
 use Dcat\Admin\Grid;
 use Dcat\Admin\Http\Auth\Permission;
+use Dcat\Admin\Http\Auth\PrivilegeGuard;
+use Dcat\Admin\Layout\Content;
 use Dcat\Admin\Http\Repositories\Administrator;
 use Dcat\Admin\Models\Administrator as AdministratorModel;
 use Dcat\Admin\Show;
@@ -156,10 +159,17 @@ class UserController extends AdminController
 
             if (config('admin.permission.enable')) {
                 $form->multipleSelect('roles', trans('admin.roles'))
-                    ->options(function () {
+                    ->options(function () use ($form) {
                         $roleModel = config('admin.database.roles_model');
 
-                        return $roleModel::all()->pluck('name', 'id');
+                        $current = $form->model() ? $form->model()->roles : [];
+                        $selectable = PrivilegeGuard::selectableRoleIds(Admin::user(), $current);
+
+                        if ($selectable === null) {
+                            return $roleModel::all()->pluck('name', 'id');
+                        }
+
+                        return $roleModel::query()->whereIn('id', $selectable)->get()->pluck('name', 'id');
                     })
                     ->customFormat(function ($v) {
                         return array_column($v, 'id');
@@ -173,6 +183,14 @@ class UserController extends AdminController
                 $form->disableDeleteButton();
             }
         })->saving(function (Form $form) {
+            if (config('admin.permission.enable') && $form->input('roles') !== null) {
+                $current = $form->isEditing() && $form->model() ? $form->model()->roles : [];
+
+                if (PrivilegeGuard::disallowedRoleIds(Admin::user(), $form->input('roles'), $current)) {
+                    return $form->response()->error(trans('admin.deny'));
+                }
+            }
+
             if ($form->password && $form->model()->password != $form->password) {
                 $form->password = bcrypt($form->password);
             }
@@ -183,12 +201,51 @@ class UserController extends AdminController
         });
     }
 
+    public function edit($id, Content $content)
+    {
+        $this->authorizeTargetUsers($id);
+
+        return parent::edit($id, $content);
+    }
+
+    public function update($id)
+    {
+        $this->authorizeTargetUsers($id);
+
+        return parent::update($id);
+    }
+
     public function destroy($id)
     {
         if (in_array(AdministratorModel::DEFAULT_ID, Helper::array($id))) {
             Permission::error();
         }
 
+        $this->authorizeTargetUsers($id);
+
         return parent::destroy($id);
+    }
+
+    /**
+     * 非超级管理员不能编辑或删除超级管理员账号.
+     *
+     * @param  mixed  $id
+     * @return void
+     */
+    protected function authorizeTargetUsers($id)
+    {
+        $user = Admin::user();
+
+        if (PrivilegeGuard::isUnrestricted($user)) {
+            return;
+        }
+
+        $model = config('admin.database.users_model');
+
+        foreach (Helper::array($id) as $key) {
+            if (! PrivilegeGuard::canManageUser($user, $model::with('roles')->find($key))) {
+                Permission::error();
+            }
+        }
     }
 }

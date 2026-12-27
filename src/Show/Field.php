@@ -236,6 +236,10 @@ class Field implements Renderable
                     }
                 }
 
+                $src = Helper::escapeHtml(Helper::safeUrl($src));
+                $width = (int) $width;
+                $height = (int) $height;
+
                 return "<img data-action='preview-img' src='$src' style='max-width:{$width}px;max-height:{$height}px' class='img' />";
             })->implode('&nbsp;');
         });
@@ -283,6 +287,8 @@ class Field implements Renderable
                 }
 
                 $icon = Helper::getFileIcon($name);
+                $url = Helper::escapeHtml(Helper::safeUrl($url));
+                $name = Helper::escapeHtml($name);
 
                 return <<<HTML
 <li style="margin-bottom: 0;">
@@ -314,7 +320,9 @@ HTML;
     public function link($href = '', $target = '_blank')
     {
         return $this->unescape()->as(function ($link) use ($href, $target) {
-            $href = $href ?: $link;
+            $href = Helper::escapeHtml(Helper::safeUrl($href ?: $link));
+            $target = Helper::escapeHtml($target);
+            $link = Helper::escapeHtml($link);
 
             return "<a href='$href' target='{$target}'>{$link}</a>";
         });

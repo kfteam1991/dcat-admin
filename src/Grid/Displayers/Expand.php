@@ -20,7 +20,7 @@ class Expand extends AbstractDisplayer
 
     public function display($callbackOrButton = null)
     {
-        $html = $this->value;
+        $html = Helper::escapeHtml($this->value);
         $remoteUrl = '';
 
         if ($callbackOrButton && $callbackOrButton instanceof \Closure) {
@@ -47,7 +47,7 @@ class Expand extends AbstractDisplayer
             $this->button = $callbackOrButton;
         }
 
-        $button = is_null($this->button) ? $this->value : $this->button;
+        $button = is_null($this->button) ? Helper::escapeHtml($this->value) : $this->button;
 
         return Admin::view('admin::grid.displayer.expand', [
             'key'     => $this->getKey(),

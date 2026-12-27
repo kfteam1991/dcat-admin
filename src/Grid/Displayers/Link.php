@@ -2,6 +2,8 @@
 
 namespace Dcat\Admin\Grid\Displayers;
 
+use Dcat\Admin\Support\Helper;
+
 class Link extends AbstractDisplayer
 {
     public function display($href = '', $target = '_blank')
@@ -14,6 +16,10 @@ class Link extends AbstractDisplayer
             $href = $href ?: $this->value;
         }
 
-        return "<a href='$href' target='$target'>{$this->value}</a>";
+        $href = Helper::escapeHtml(Helper::safeUrl($href));
+        $target = Helper::escapeHtml($target);
+        $text = Helper::escapeHtml($this->value);
+
+        return "<a href='$href' target='$target'>{$text}</a>";
     }
 }

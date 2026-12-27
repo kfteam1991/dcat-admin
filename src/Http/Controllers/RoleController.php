@@ -2,9 +2,12 @@
 
 namespace Dcat\Admin\Http\Controllers;
 
+use Dcat\Admin\Admin;
 use Dcat\Admin\Form;
 use Dcat\Admin\Grid;
 use Dcat\Admin\Http\Auth\Permission;
+use Dcat\Admin\Http\Auth\PrivilegeGuard;
+use Dcat\Admin\Layout\Content;
 use Dcat\Admin\Http\Repositories\Role;
 use Dcat\Admin\Show;
 use Dcat\Admin\Support\Helper;
@@ -23,8 +26,12 @@ class RoleController extends AdminController
             $grid->column('id', 'ID')->sortable();
             // $grid->column('slug')->label('primary');
             $grid->column('slug')->display(function ($slug) {
-                // 使用 color 字段的值作为背景颜色
-                $color = $this->color; 
+                // 使用 color 字段的值作为背景颜色，只接受颜色格式的值，避免注入样式或标签
+                $color = is_string($this->color) && preg_match('/^(#[0-9a-f]{3,8}|[a-z]+|rgba?\([0-9.,%\s]+\))$/i', trim($this->color))
+                    ? trim($this->color)
+                    : '#d2d6de';
+                $slug = Helper::escapeHtml($slug);
+
                 return "<span class='label' style='background: {$color}; color: white;'>{$slug}</span>";
             });
             $grid->column('name');
@@ -143,10 +150,42 @@ class RoleController extends AdminController
             if ($id == $roleModel::ADMINISTRATOR_ID) {
                 $form->disableDeleteButton();
             }
+        })->saving(function (Form $form) {
+            $user = Admin::user();
+
+            if (PrivilegeGuard::isUnrestricted($user)) {
+                return;
+            }
+
+            if (PrivilegeGuard::isAdministratorRole($form->input('slug'))) {
+                return $form->response()->error(trans('admin.deny'));
+            }
+
+            if ($form->input('permissions') !== null) {
+                $current = $form->isEditing() && $form->model() ? $form->model()->permissions : [];
+
+                if (PrivilegeGuard::disallowedPermissionIds($user, $form->input('permissions'), $current)) {
+                    return $form->response()->error(trans('admin.deny'));
+                }
+            }
         })->saved(function () {
             $model = config('admin.database.menu_model');
             (new $model())->flushCache();
         });
+    }
+
+    public function edit($id, Content $content)
+    {
+        $this->authorizeTargetRoles($id);
+
+        return parent::edit($id, $content);
+    }
+
+    public function update($id)
+    {
+        $this->authorizeTargetRoles($id);
+
+        return parent::update($id);
     }
 
     public function destroy($id)
@@ -156,6 +195,31 @@ class RoleController extends AdminController
             Permission::error();
         }
 
+        $this->authorizeTargetRoles($id);
+
         return parent::destroy($id);
+    }
+
+    /**
+     * 非超级管理员不能编辑或删除超级管理员角色.
+     *
+     * @param  mixed  $id
+     * @return void
+     */
+    protected function authorizeTargetRoles($id)
+    {
+        $user = Admin::user();
+
+        if (PrivilegeGuard::isUnrestricted($user)) {
+            return;
+        }
+
+        $roleModel = config('admin.database.roles_model');
+
+        foreach (Helper::array($id) as $key) {
+            if (! PrivilegeGuard::canManageRole($user, $roleModel::find($key))) {
+                Permission::error();
+            }
+        }
     }
 }

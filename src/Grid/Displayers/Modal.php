@@ -36,12 +36,12 @@ class Modal extends AbstractDisplayer
 
     public function display($callback = null)
     {
-        $title = $this->value ?: $this->trans('title');
+        $title = $this->value ? Helper::escapeHtml($this->value) : $this->trans('title');
         if (func_num_args() == 2) {
             [$title, $callback] = func_get_args();
         }
 
-        $html = $this->value;
+        $html = Helper::escapeHtml($this->value);
 
         if ($callback instanceof \Closure) {
             $callback = $callback->call($this->row, $this);
@@ -75,6 +75,8 @@ class Modal extends AbstractDisplayer
     {
         $icon = $this->icon ? "<i class='fa {$this->icon}'></i>&nbsp;&nbsp;" : '';
 
-        return "<a href='javascript:void(0)'>{$icon}{$this->value}</a>";
+        $text = Helper::escapeHtml($this->value);
+
+        return "<a href='javascript:void(0)'>{$icon}{$text}</a>";
     }
 }

@@ -3,6 +3,7 @@
 namespace Dcat\Admin\Grid\Displayers;
 
 use Dcat\Admin\Admin;
+use Dcat\Admin\Support\Helper;
 
 class Tree extends AbstractDisplayer
 {
@@ -44,10 +45,11 @@ JS;
 
         $depth = $this->grid->model()->getDepthFromRequest();
         $indents = str_repeat(' &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; ', $depth);
+        $text = Helper::escapeHtml($this->value);
 
         return <<<EOT
 <a href="javascript:void(0)" class="{$tableId}-grid-load-children" data-depth="{$depth}" data-inserted="0" data-key="{$key}">
-   {$indents}<i class="fa fa-angle-right"></i> &nbsp; {$this->value}
+   {$indents}<i class="fa fa-angle-right"></i> &nbsp; {$text}
 </a>
 EOT;
     }

@@ -25,6 +25,8 @@ class Label extends AbstractDisplayer
         );
 
         return collect($value)->map(function ($name) use ($background) {
+            $name = Helper::escapeHtml($name);
+
             return "<span class='{$this->baseClass}' {$background}>$name</span>";
         })->implode(' ');
     }

@@ -2,6 +2,8 @@
 
 namespace Dcat\Admin\Grid\Displayers;
 
+use Dcat\Admin\Support\Helper;
+
 class Button extends AbstractDisplayer
 {
     public function display($style = 'primary')
@@ -10,6 +12,9 @@ class Button extends AbstractDisplayer
             return 'btn-'.$style;
         })->implode(' ');
 
-        return "<span class='btn btn-sm $style'>{$this->value}</span>";
+        $style = Helper::escapeHtml($style);
+        $text = Helper::escapeHtml($this->value);
+
+        return "<span class='btn btn-sm $style'>{$text}</span>";
     }
 }

@@ -3,6 +3,7 @@
 namespace Dcat\Admin\Grid\Displayers;
 
 use Dcat\Admin\Admin;
+use Dcat\Admin\Support\Helper;
 
 /**
  * Class QRCode.
@@ -42,6 +43,11 @@ JS;
             $content = $formatter->call($this->row, $content);
         }
 
+        $content = Helper::escapeHtml($content);
+        $width = (int) $width;
+        $height = (int) $height;
+        $text = Helper::escapeHtml($this->value);
+
         return <<<HTML
 <a href="javascript:void(0);" 
     class="grid-column-qrcode text-muted" 
@@ -54,7 +60,7 @@ JS;
     tabindex='0'
 >
     <i class="fa fa-qrcode"></i>
-</a>&nbsp;{$this->value}
+</a>&nbsp;{$text}
 HTML;
     }
 }

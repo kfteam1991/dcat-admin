@@ -22,7 +22,8 @@ class Downloadable extends AbstractDisplayer
                 $src = Storage::disk($disk ?: config('admin.upload.disk'))->url($value);
             }
 
-            $name = Helper::basename($value);
+            $name = Helper::escapeHtml(Helper::basename($value));
+            $src = Helper::escapeHtml(Helper::safeUrl($src));
 
             return <<<HTML
 <a href='$src' download='{$name}' target='_blank' class='text-muted'>
